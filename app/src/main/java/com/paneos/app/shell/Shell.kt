@@ -47,15 +47,18 @@ fun Shell(state: DesktopState, mouse: Mouse) {
             .background(Brush.linearGradient(listOf(Color(0xFF001E4D), Color(0xFF0067C0))))
     ) {
         val screenW = maxWidth.value
-        Desktop(
-            state,
-            Modifier.padding(
-                start = if (state.side == "Left") state.barSize.dp else 0.dp,
-                end = if (state.side == "Right") state.barSize.dp else 0.dp,
-                top = if (state.side == "Top") state.barSize.dp else 0.dp,
-                bottom = if (state.side == "Bottom") state.barSize.dp else 0.dp
-            )
+        val pad = Modifier.padding(
+            start = if (state.side == "Left") state.barSize.dp else 0.dp,
+            end = if (state.side == "Right") state.barSize.dp else 0.dp,
+            top = if (state.side == "Top") state.barSize.dp else 0.dp,
+            bottom = if (state.side == "Bottom") state.barSize.dp else 0.dp
         )
+        Desktop(state, pad)
+        BoxWithConstraints(pad.fillMaxSize()) {
+            state.areaW = maxWidth.value
+            state.areaH = maxHeight.value
+            WindowLayer(state, mouse)
+        }
         val edge = when (state.side) {
             "Top" -> Alignment.TopCenter
             "Left" -> Alignment.CenterStart
@@ -64,14 +67,16 @@ fun Shell(state: DesktopState, mouse: Mouse) {
         }
         Taskbar(state, Modifier.align(edge))
 
-        if (state.startOpen) Panel(
-            "Start menu arrives in Phase 4",
-            Modifier.align(Alignment.Center).size(420.dp, 300.dp)
-        )
+        Panels(state)
         state.message?.let {
             Panel(it, Modifier.align(Alignment.Center).size(360.dp, 120.dp))
         }
         state.menu?.let { ContextMenu(state, it, screenW) }
+        PowerScreen(state)
+        if (state.toggles["Night light"] == true) Box(Modifier.fillMaxSize().background(Color(0x33FF8A00)))
+        if (state.brightness < 1f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1f - state.brightness)))
+        }
 
         if (state.showTutorial) Tutorial(state) else Cursor(mouse)
     }

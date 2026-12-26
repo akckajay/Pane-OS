@@ -37,7 +37,8 @@ class MainActivity : ComponentActivity() {
             send = { inject(it) },
             width = { window.decorView.width.toFloat() },
             height = { window.decorView.height.toFloat() },
-            speed = { state.speed }
+            speed = { state.speed },
+            wheel = { scroll(it) }
         )
         setContent {
             PaneTheme {
@@ -53,6 +54,11 @@ class MainActivity : ComponentActivity() {
     private fun inject(event: MotionEvent) {
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         super.dispatchTouchEvent(event)
+        event.recycle()
+    }
+
+    private fun scroll(event: MotionEvent) {
+        super.dispatchGenericMotionEvent(event)
         event.recycle()
     }
 

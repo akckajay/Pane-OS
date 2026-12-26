@@ -29,7 +29,11 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
 
-private val APPS = listOf("Start", "Search", "Task view", "User folder")
+private fun barApps(state: DesktopState): List<String> {
+    val pinned = listOf("Widgets", "Start", "Search", "Task view", "File Explorer", "Notepad", "Settings")
+    val running = state.windows.filter { it.desk == state.desk }.map { it.app }.distinct()
+    return pinned + running.filter { it !in pinned }
+}
 
 @Composable
 fun Taskbar(state: DesktopState, modifier: Modifier) {
@@ -42,9 +46,9 @@ fun Taskbar(state: DesktopState, modifier: Modifier) {
                     .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                APPS.filter { it != "Search" }.forEach { BarIcon(state, it) }
+                barApps(state).filter { it != "Search" }.take(8).forEach { BarIcon(state, it) }
             }
-            Tray(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), true)
+            Tray(state, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), true)
         }
     } else {
         Box(modifier.fillMaxWidth().height(state.barSize.dp).background(surface)) {
@@ -54,9 +58,9 @@ fun Taskbar(state: DesktopState, modifier: Modifier) {
                     .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                APPS.forEach { BarIcon(state, it) }
+                barApps(state).forEach { BarIcon(state, it) }
             }
-            Tray(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), false)
+            Tray(state, Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), false)
         }
     }
 }
@@ -69,20 +73,32 @@ private fun BarIcon(state: DesktopState, name: String) {
             .size(box.dp)
             .pointerInput(name) {
                 detectTapGestures(onTap = {
-                    val wasOpen = state.startOpen
-                    state.closeAll()
-                    if (name == "Start") state.startOpen = !wasOpen
-                    else state.open(name)
+                    when (name) {
+                        "Start", "Search" -> state.toggle("start")
+                        "Task view" -> state.toggle("tasks")
+                        "Widgets" -> state.toggle("widgets")
+                        else -> state.activate(name)
+                    }
                 })
             },
         contentAlignment = Alignment.Center
     ) {
-        Glyph(name, if (state.barSize < 48f) 20 else 26)
+        AppIcon(name, if (state.barSize < 48f) 20 else 26)
+        val running = state.windows.any { it.app == name && it.desk == state.desk }
+        if (running) {
+            val current = state.active()?.app == name
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .size(if (current) 16.dp else 6.dp, 3.dp)
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+        }
     }
 }
 
 @Composable
-private fun Tray(modifier: Modifier, vertical: Boolean) {
+private fun Tray(state: DesktopState, modifier: Modifier, vertical: Boolean) {
     val context = LocalContext.current
     val info by produceState(Triple("", "", 0)) {
         val battery = context.getSystemService(BatteryManager::class.java)
@@ -99,10 +115,14 @@ private fun Tray(modifier: Modifier, vertical: Boolean) {
     val color = MaterialTheme.colorScheme.onSurface
     val small = if (vertical) 9.sp else 11.sp
     Column(modifier, horizontalAlignment = if (vertical) Alignment.CenterHorizontally else Alignment.End) {
-        Text("${info.first}", color = color, fontSize = small, maxLines = 1)
+        Text(
+            info.first, color = color, fontSize = small, maxLines = 1,
+            modifier = Modifier.pointerInput(Unit) { detectTapGestures(onTap = { state.toggle("notify") }) }
+        )
         Text(
             if (vertical) "${info.third}%" else "${info.second}   ${info.third}%",
-            color = color, fontSize = small, maxLines = 1
+            color = color, fontSize = small, maxLines = 1,
+            modifier = Modifier.pointerInput(Unit) { detectTapGestures(onTap = { state.toggle("quick") }) }
         )
     }
 }
