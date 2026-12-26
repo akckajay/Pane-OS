@@ -479,3 +479,497 @@ jobs:
                       positions[name] = Offset(
                           prefs.getFloat("$name.x", 0f),
                           prefs.getFloat("$name.y", i * CELL_H)
+                      )
+                  }
+              }
+
+              val vertical get() = side == "Left" || side == "Right"
+              val barSize get() = if (small && !vertical) 36f else 48f
+              private val left get() = if (side == "Left") barSize else 0f
+              private val top get() = if (side == "Top") barSize else 0f
+
+              fun save() {
+                  val edit = prefs.edit()
+                      .putString("side", side)
+                      .putBoolean("small", small)
+                      .putBoolean("centered", centered)
+                      .putFloat("speed", speed)
+                      .putBoolean("tutorial", showOnStartup)
+                  positions.forEach { (name, p) ->
+                      edit.putFloat("$name.x", p.x).putFloat("$name.y", p.y)
+                  }
+                  edit.apply()
+              }
+
+              fun closeAll() {
+                  menu = null
+                  startOpen = false
+                  message = null
+                  selected = null
+              }
+
+              fun open(name: String) {
+                  message = "$name opens in Phase 3 (window system)"
+              }
+
+              fun rightClick(x: Float, y: Float, screenWidth: Float) {
+                  closeAll()
+                  val onBar = when (side) {
+                      "Top" -> y < barSize
+                      "Left" -> x < barSize
+                      "Right" -> x > screenWidth - barSize
+                      else -> y > 576f - barSize
+                  }
+                  val icon = ICONS.firstOrNull { name ->
+                      val p = positions.getValue(name)
+                      x - left in p.x..(p.x + CELL_W) && y - top in p.y..(p.y + CELL_H)
+                  }
+                  val items = if (icon != null && !onBar) {
+                      selected = icon
+                      listOf(
+                          MenuItem("Open") { open(icon) },
+                          MenuItem("Properties") { message = "$icon: a PaneOS system item" }
+                      )
+                  } else {
+                      listOf("Bottom", "Top", "Left", "Right").map { s ->
+                          MenuItem("Taskbar: $s" + if (s == side) "  ✓" else "") { side = s; save() }
+                      } + listOf(
+                          MenuItem("Small taskbar: " + onOff(small)) { small = !small; save() },
+                          MenuItem("Centre icons: " + onOff(centered)) { centered = !centered; save() },
+                          MenuItem("Cursor speed: " + speedName()) {
+                              speed = when (speed) { 1.6f -> 2.4f; 2.4f -> 1f; else -> 1.6f }
+                              save()
+                          },
+                          MenuItem("Show tutorial") { showTutorial = true }
+                      )
+                  }
+                  menu = Menu(x, y, items)
+              }
+
+              private fun onOff(value: Boolean) = if (value) "On" else "Off"
+              private fun speedName() = when (speed) { 1f -> "Slow"; 2.4f -> "Fast"; else -> "Normal" }
+          }
+          EOF
+
+          cat > $SRC/shell/Shell.kt <<'EOF'
+          package com.paneos.app.shell
+
+          import androidx.compose.foundation.Canvas
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.gestures.detectDragGestures
+          import androidx.compose.foundation.gestures.detectTapGestures
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.BoxWithConstraints
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.offset
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.Button
+          import androidx.compose.material3.Checkbox
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.shadow
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.Path
+          import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import kotlin.math.roundToInt
+
+          private val Corner = RoundedCornerShape(8.dp)
+
+          @Composable
+          fun Shell(state: DesktopState, mouse: Mouse) {
+              BoxWithConstraints(
+                  Modifier
+                      .fillMaxSize()
+                      .background(Brush.linearGradient(listOf(Color(0xFF001E4D), Color(0xFF0067C0))))
+              ) {
+                  val screenW = maxWidth.value
+                  Desktop(
+                      state,
+                      Modifier.padding(
+                          start = if (state.side == "Left") state.barSize.dp else 0.dp,
+                          end = if (state.side == "Right") state.barSize.dp else 0.dp,
+                          top = if (state.side == "Top") state.barSize.dp else 0.dp,
+                          bottom = if (state.side == "Bottom") state.barSize.dp else 0.dp
+                      )
+                  )
+                  val edge = when (state.side) {
+                      "Top" -> Alignment.TopCenter
+                      "Left" -> Alignment.CenterStart
+                      "Right" -> Alignment.CenterEnd
+                      else -> Alignment.BottomCenter
+                  }
+                  Taskbar(state, Modifier.align(edge))
+
+                  if (state.startOpen) Panel(
+                      "Start menu arrives in Phase 4",
+                      Modifier.align(Alignment.Center).size(420.dp, 300.dp)
+                  )
+                  state.message?.let {
+                      Panel(it, Modifier.align(Alignment.Center).size(360.dp, 120.dp))
+                  }
+                  state.menu?.let { ContextMenu(state, it, screenW) }
+
+                  if (state.showTutorial) Tutorial(state) else Cursor(mouse)
+              }
+          }
+
+          @Composable
+          private fun Desktop(state: DesktopState, modifier: Modifier) {
+              BoxWithConstraints(
+                  modifier
+                      .fillMaxSize()
+                      .pointerInput(Unit) { detectTapGestures(onTap = { state.closeAll() }) }
+              ) {
+                  val maxX = (maxWidth.value - CELL_W).coerceAtLeast(0f)
+                  val maxY = (maxHeight.value - CELL_H).coerceAtLeast(0f)
+                  ICONS.forEach { name ->
+                      val p = state.positions.getValue(name)
+                      Column(
+                          horizontalAlignment = Alignment.CenterHorizontally,
+                          modifier = Modifier
+                              .offset(p.x.coerceIn(0f, maxX).dp, p.y.coerceIn(0f, maxY).dp)
+                              .size(CELL_W.dp, CELL_H.dp)
+                              .background(
+                                  if (state.selected == name) Color(0x40FFFFFF) else Color.Transparent,
+                                  RoundedCornerShape(4.dp)
+                              )
+                              .pointerInput(name) {
+                                  detectTapGestures(
+                                      onPress = { state.closeAll(); state.selected = name },
+                                      onDoubleTap = { state.open(name) },
+                                      onTap = {}
+                                  )
+                              }
+                              .pointerInput(name, maxX, maxY) {
+                                  var start = Offset.Zero
+                                  detectDragGestures(
+                                      onDragStart = { start = state.positions.getValue(name) },
+                                      onDragEnd = {
+                                          val now = state.positions.getValue(name)
+                                          val snapped = Offset(
+                                              ((now.x / CELL_W).roundToInt() * CELL_W).coerceIn(0f, maxX),
+                                              ((now.y / CELL_H).roundToInt() * CELL_H).coerceIn(0f, maxY)
+                                          )
+                                          val taken = ICONS.any { it != name && state.positions[it] == snapped }
+                                          state.positions[name] = if (taken) start else snapped
+                                          state.save()
+                                      },
+                                      onDrag = { change, amount ->
+                                          change.consume()
+                                          val now = state.positions.getValue(name)
+                                          state.positions[name] = Offset(
+                                              (now.x + amount.x.toDp().value).coerceIn(0f, maxX),
+                                              (now.y + amount.y.toDp().value).coerceIn(0f, maxY)
+                                          )
+                                      }
+                                  )
+                              }
+                              .padding(top = 8.dp)
+                      ) {
+                          Glyph(name, 48)
+                          Text(name, color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = 2)
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun Panel(text: String, modifier: Modifier) {
+              Box(
+                  modifier.shadow(16.dp, Corner).background(MaterialTheme.colorScheme.surface, Corner),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Text(text, color = MaterialTheme.colorScheme.onSurface)
+              }
+          }
+
+          @Composable
+          private fun ContextMenu(state: DesktopState, menu: Menu, screenW: Float) {
+              val width = 220f
+              val height = menu.items.size * 32f + 8f
+              Box(
+                  Modifier
+                      .fillMaxSize()
+                      .pointerInput(menu) { detectTapGestures(onTap = { state.menu = null }) }
+              )
+              Column(
+                  Modifier
+                      .offset(
+                          menu.x.coerceAtMost(screenW - width).coerceAtLeast(0f).dp,
+                          menu.y.coerceAtMost(576f - height).coerceAtLeast(0f).dp
+                      )
+                      .width(width.dp)
+                      .shadow(12.dp, Corner)
+                      .background(MaterialTheme.colorScheme.surface, Corner)
+                      .padding(4.dp)
+              ) {
+                  menu.items.forEach { item ->
+                      Box(
+                          Modifier
+                              .fillMaxWidth()
+                              .height(32.dp)
+                              .pointerInput(menu) {
+                                  detectTapGestures(onTap = { state.menu = null; item.action() })
+                              }
+                              .padding(horizontal = 12.dp),
+                          contentAlignment = Alignment.CenterStart
+                      ) {
+                          Text(item.label, color = MaterialTheme.colorScheme.onSurface)
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun Tutorial(state: DesktopState) {
+              Column(
+                  Modifier.fillMaxSize().background(Color(0xFFE2E2E2)),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
+              ) {
+                  val ink = Color(0xFF222222)
+                  Text("Tutorial: How to use the mouse", color = ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                  listOf(
+                      "To move the mouse, swipe",
+                      "To left-click, press Volume Up or tap the screen",
+                      "To right-click, press Volume Down",
+                      "To drag, hold Volume Up and swipe"
+                  ).forEach { Text("•  $it", color = ink, fontSize = 18.sp) }
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      Checkbox(checked = state.showOnStartup, onCheckedChange = { state.showOnStartup = it; state.save() })
+                      Text("Show on startup", color = ink, fontSize = 18.sp)
+                  }
+                  Button(onClick = { state.showTutorial = false }) { Text("Got it!") }
+              }
+          }
+
+          @Composable
+          private fun Cursor(mouse: Mouse) {
+              Canvas(Modifier.fillMaxSize()) {
+                  val k = size.height / 576f
+                  val x = mouse.x
+                  val y = mouse.y
+                  val arrow = Path().apply {
+                      moveTo(x, y)
+                      lineTo(x, y + 20 * k)
+                      lineTo(x + 5 * k, y + 15 * k)
+                      lineTo(x + 8 * k, y + 22 * k)
+                      lineTo(x + 12 * k, y + 20 * k)
+                      lineTo(x + 9 * k, y + 14 * k)
+                      lineTo(x + 15 * k, y + 14 * k)
+                      close()
+                  }
+                  drawPath(arrow, Color.White)
+                  drawPath(arrow, Color.Black, style = Stroke(1.2f * k))
+              }
+          }
+          EOF
+
+          cat > $SRC/shell/Taskbar.kt <<'EOF'
+          package com.paneos.app.shell
+
+          import android.os.BatteryManager
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.gestures.detectTapGestures
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.fillMaxHeight
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.produceState
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+          import kotlinx.coroutines.delay
+
+          private val APPS = listOf("Start", "Search", "Task view", "User folder")
+
+          @Composable
+          fun Taskbar(state: DesktopState, modifier: Modifier) {
+              val surface = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+              if (state.vertical) {
+                  Box(modifier.width(state.barSize.dp).fillMaxHeight().background(surface)) {
+                      Column(
+                          Modifier
+                              .align(if (state.centered) Alignment.Center else Alignment.TopCenter)
+                              .padding(vertical = 4.dp),
+                          verticalArrangement = Arrangement.spacedBy(4.dp)
+                      ) {
+                          APPS.filter { it != "Search" }.forEach { BarIcon(state, it) }
+                      }
+                      Tray(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), true)
+                  }
+              } else {
+                  Box(modifier.fillMaxWidth().height(state.barSize.dp).background(surface)) {
+                      Row(
+                          Modifier
+                              .align(if (state.centered) Alignment.Center else Alignment.CenterStart)
+                              .padding(horizontal = 4.dp),
+                          horizontalArrangement = Arrangement.spacedBy(4.dp)
+                      ) {
+                          APPS.forEach { BarIcon(state, it) }
+                      }
+                      Tray(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), false)
+                  }
+              }
+          }
+
+          @Composable
+          private fun BarIcon(state: DesktopState, name: String) {
+              val box = state.barSize - 6f
+              Box(
+                  Modifier
+                      .size(box.dp)
+                      .pointerInput(name) {
+                          detectTapGestures(onTap = {
+                              val wasOpen = state.startOpen
+                              state.closeAll()
+                              if (name == "Start") state.startOpen = !wasOpen
+                              else state.open(name)
+                          })
+                      },
+                  contentAlignment = Alignment.Center
+              ) {
+                  Glyph(name, if (state.barSize < 48f) 20 else 26)
+              }
+          }
+
+          @Composable
+          private fun Tray(modifier: Modifier, vertical: Boolean) {
+              val context = LocalContext.current
+              val info by produceState(Triple("", "", 0)) {
+                  val battery = context.getSystemService(BatteryManager::class.java)
+                  while (true) {
+                      val now = Date()
+                      value = Triple(
+                          SimpleDateFormat("h:mm a", Locale.getDefault()).format(now),
+                          SimpleDateFormat("dd-MM-yy", Locale.getDefault()).format(now),
+                          battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                      )
+                      delay(5000)
+                  }
+              }
+              val color = MaterialTheme.colorScheme.onSurface
+              val small = if (vertical) 9.sp else 11.sp
+              Column(modifier, horizontalAlignment = if (vertical) Alignment.CenterHorizontally else Alignment.End) {
+                  Text("${info.first}", color = color, fontSize = small, maxLines = 1)
+                  Text(
+                      if (vertical) "${info.third}%" else "${info.second}   ${info.third}%",
+                      color = color, fontSize = small, maxLines = 1
+                  )
+              }
+          }
+          EOF
+
+          cat > $SRC/shell/Glyph.kt <<'EOF'
+          package com.paneos.app.shell
+
+          import androidx.compose.foundation.Canvas
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.geometry.CornerRadius
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.geometry.Size
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.drawscope.DrawScope
+          import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.unit.dp
+
+          /** Original PaneOS icons, drawn on a 48-unit grid. */
+          @Composable
+          fun Glyph(name: String, units: Int) {
+              Canvas(Modifier.size(units.dp)) {
+                  val k = size.width / 48f
+                  val blue = Color(0xFF2A9DF4)
+                  val gold = Color(0xFFF2B93B)
+                  when (name) {
+                      "This PC" -> {
+                          block(k, 4f, 8f, 40f, 27f, blue)
+                          block(k, 8f, 12f, 32f, 19f, Color(0xFFBFE3FF))
+                          block(k, 20f, 35f, 8f, 6f, Color(0xFF8A9BAA))
+                          block(k, 13f, 40f, 22f, 4f, Color(0xFF8A9BAA))
+                      }
+                      "Recycle Bin" -> {
+                          block(k, 9f, 9f, 30f, 6f, Color(0xFFB8C7D4))
+                          block(k, 12f, 16f, 24f, 28f, Color(0xFFE5EEF5))
+                          block(k, 19f, 22f, 3f, 16f, blue)
+                          block(k, 27f, 22f, 3f, 16f, blue)
+                      }
+                      "User folder" -> {
+                          block(k, 4f, 9f, 18f, 10f, Color(0xFFD99A20))
+                          block(k, 4f, 14f, 40f, 27f, gold)
+                          block(k, 4f, 20f, 40f, 21f, Color(0xFFFFD36B))
+                      }
+                      "Start" -> {
+                          block(k, 6f, 6f, 36f, 36f, blue)
+                          block(k, 13f, 17f, 22f, 18f, Color.White)
+                      }
+                      "Search" -> {
+                          drawCircle(blue, 13f * k, Offset(21f * k, 21f * k), style = Stroke(5f * k))
+                          drawLine(blue, Offset(30f * k, 30f * k), Offset(41f * k, 41f * k), 5f * k)
+                      }
+                      else -> {
+                          block(k, 5f, 10f, 26f, 26f, Color(0xFF8A9BAA))
+                          block(k, 17f, 16f, 26f, 26f, blue)
+                      }
+                  }
+              }
+          }
+
+          private fun DrawScope.block(k: Float, x: Float, y: Float, w: Float, h: Float, color: Color) {
+              drawRoundRect(color, Offset(x * k, y * k), Size(w * k, h * k), CornerRadius(3f * k))
+          }
+          EOF
+
+          sed -i 's/versionCode = 1$/versionCode = 2/; s/versionName = "0.1"/versionName = "0.2"/' app/build.gradle.kts
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add app
+          git commit -m "Add Phase 2: desktop, taskbar, mouse"
+          git push
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PaneOS-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
