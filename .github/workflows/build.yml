@@ -233,14 +233,249 @@ jobs:
           git commit -m "Create PaneOS Phase 1 project"
           git push
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
+      - name: Add Phase 2 code
+        run: |
+          if [ -f app/src/main/java/com/paneos/app/shell/Shell.kt ]; then echo "Phase 2 already added"; exit 0; fi
+          SRC=app/src/main/java/com/paneos/app
+          mkdir -p $SRC/shell
 
-      - name: Build APK
-        run: gradle assembleDebug --no-daemon
+          cat > $SRC/MainActivity.kt <<'EOF'
+          package com.paneos.app
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PaneOS-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          import android.os.Bundle
+          import android.view.InputDevice
+          import android.view.KeyEvent
+          import android.view.MotionEvent
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.layout.BoxWithConstraints
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.material3.ProvideTextStyle
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.CompositionLocalProvider
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.LocalDensity
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.unit.Density
+          import androidx.compose.ui.unit.sp
+          import androidx.core.view.WindowCompat
+          import androidx.core.view.WindowInsetsCompat
+          import androidx.core.view.WindowInsetsControllerCompat
+          import com.paneos.app.shell.DesktopState
+          import com.paneos.app.shell.Mouse
+          import com.paneos.app.shell.Shell
+          import com.paneos.app.theme.PaneTheme
+
+          class MainActivity : ComponentActivity() {
+              private lateinit var state: DesktopState
+              private lateinit var mouse: Mouse
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  WindowCompat.setDecorFitsSystemWindows(window, false)
+                  state = DesktopState(getSharedPreferences("paneos", MODE_PRIVATE))
+                  mouse = Mouse(
+                      send = { inject(it) },
+                      width = { window.decorView.width.toFloat() },
+                      height = { window.decorView.height.toFloat() },
+                      speed = { state.speed }
+                  )
+                  setContent {
+                      PaneTheme {
+                          DesktopCanvas {
+                              ProvideTextStyle(TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 14.sp)) {
+                                  Shell(state, mouse)
+                              }
+                          }
+                      }
+                  }
+              }
+
+              private fun inject(event: MotionEvent) {
+                  event.source = InputDevice.SOURCE_TOUCHSCREEN
+                  super.dispatchTouchEvent(event)
+                  event.recycle()
+              }
+
+              override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                  if (state.showTutorial) return super.dispatchTouchEvent(ev)
+                  mouse.onTouch(ev)
+                  return true
+              }
+
+              override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                  if (!state.showTutorial) {
+                      val down = event.action == KeyEvent.ACTION_DOWN
+                      when (event.keyCode) {
+                          KeyEvent.KEYCODE_VOLUME_UP -> {
+                              if (!down) mouse.release() else if (event.repeatCount == 0) mouse.press()
+                              return true
+                          }
+                          KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                              if (down && event.repeatCount == 0) {
+                                  val scale = window.decorView.height / 576f
+                                  state.rightClick(mouse.x / scale, mouse.y / scale, window.decorView.width / scale)
+                              }
+                              return true
+                          }
+                      }
+                  }
+                  return super.dispatchKeyEvent(event)
+              }
+
+              override fun onWindowFocusChanged(hasFocus: Boolean) {
+                  super.onWindowFocusChanged(hasFocus)
+                  if (!hasFocus) {
+                      mouse.release()
+                      return
+                  }
+                  WindowInsetsControllerCompat(window, window.decorView).apply {
+                      systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                      hide(WindowInsetsCompat.Type.systemBars())
+                  }
+              }
+          }
+
+          /** Scales the screen so the desktop is always 576 units high. */
+          @Composable
+          fun DesktopCanvas(content: @Composable () -> Unit) {
+              BoxWithConstraints(Modifier.fillMaxSize()) {
+                  val density = Density(constraints.maxHeight / 576f, 1f)
+                  CompositionLocalProvider(LocalDensity provides density) { content() }
+              }
+          }
+          EOF
+
+          cat > $SRC/shell/Mouse.kt <<'EOF'
+          package com.paneos.app.shell
+
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.view.MotionEvent
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableFloatStateOf
+          import androidx.compose.runtime.setValue
+          import kotlin.math.abs
+
+          /** Turns the whole screen into a touchpad and sends clicks at the cursor. */
+          class Mouse(
+              private val send: (MotionEvent) -> Unit,
+              private val width: () -> Float,
+              private val height: () -> Float,
+              private val speed: () -> Float
+          ) {
+              var x by mutableFloatStateOf(600f)
+                  private set
+              var y by mutableFloatStateOf(400f)
+                  private set
+
+              private val handler = Handler(Looper.getMainLooper())
+              private var pressed = false
+              private var pressTime = 0L
+              private var lastX = 0f
+              private var lastY = 0f
+              private var travel = 0f
+              private var lastTap = 0L
+              private var dragArmed = false
+              private var touchDrag = false
+
+              private fun emit(action: Int) {
+                  send(MotionEvent.obtain(pressTime, SystemClock.uptimeMillis(), action, x, y, 0))
+              }
+
+              fun press() {
+                  if (pressed) return
+                  pressed = true
+                  pressTime = SystemClock.uptimeMillis()
+                  emit(MotionEvent.ACTION_DOWN)
+              }
+
+              fun release() {
+                  if (!pressed) return
+                  emit(MotionEvent.ACTION_UP)
+                  pressed = false
+              }
+
+              private fun click() {
+                  if (pressed) return
+                  press()
+                  handler.postDelayed({ release() }, 30)
+              }
+
+              fun onTouch(e: MotionEvent) {
+                  when (e.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          lastX = e.x
+                          lastY = e.y
+                          travel = 0f
+                          dragArmed = SystemClock.uptimeMillis() - lastTap < 300
+                      }
+                      MotionEvent.ACTION_POINTER_DOWN -> travel = 1000f
+                      MotionEvent.ACTION_MOVE -> {
+                          val dx = e.x - lastX
+                          val dy = e.y - lastY
+                          lastX = e.x
+                          lastY = e.y
+                          travel += abs(dx) + abs(dy)
+                          if (dragArmed && !pressed && travel > 16f) {
+                              touchDrag = true
+                              press()
+                          }
+                          x = (x + dx * speed()).coerceIn(0f, width() - 1f)
+                          y = (y + dy * speed()).coerceIn(0f, height() - 1f)
+                          if (pressed) emit(MotionEvent.ACTION_MOVE)
+                      }
+                      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                          if (touchDrag) {
+                              release()
+                              touchDrag = false
+                          } else if (e.actionMasked == MotionEvent.ACTION_UP &&
+                              travel < 24f && e.eventTime - e.downTime < 250
+                          ) {
+                              click()
+                              lastTap = SystemClock.uptimeMillis()
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat > $SRC/shell/DesktopState.kt <<'EOF'
+          package com.paneos.app.shell
+
+          import android.content.SharedPreferences
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableFloatStateOf
+          import androidx.compose.runtime.mutableStateMapOf
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.geometry.Offset
+
+          const val CELL_W = 88f
+          const val CELL_H = 96f
+          val ICONS = listOf("This PC", "Recycle Bin", "User folder")
+
+          class MenuItem(val label: String, val action: () -> Unit)
+          class Menu(val x: Float, val y: Float, val items: List<MenuItem>)
+
+          class DesktopState(private val prefs: SharedPreferences) {
+              var side by mutableStateOf(prefs.getString("side", "Bottom") ?: "Bottom")
+              var small by mutableStateOf(prefs.getBoolean("small", false))
+              var centered by mutableStateOf(prefs.getBoolean("centered", true))
+              var speed by mutableFloatStateOf(prefs.getFloat("speed", 1.6f))
+              var showOnStartup by mutableStateOf(prefs.getBoolean("tutorial", true))
+              var showTutorial by mutableStateOf(prefs.getBoolean("tutorial", true))
+              var menu by mutableStateOf<Menu?>(null)
+              var startOpen by mutableStateOf(false)
+              var message by mutableStateOf<String?>(null)
+              var selected by mutableStateOf<String?>(null)
+              val positions = mutableStateMapOf<String, Offset>()
+
+              init {
+                  ICONS.forEachIndexed { i, name ->
+                      positions[name] = Offset(
+                          prefs.getFloat("$name.x", 0f),
+                          prefs.getFloat("$name.y", i * CELL_H)
